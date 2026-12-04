@@ -125,7 +125,7 @@ func (r *RegistryImpl) CleanupStaleTransactions() {
 	for _, id := range warningIDs {
 		if tx, exists := r.transactions[id]; exists {
 			if txImpl, ok := tx.(*TransactionImpl); ok {
-				fmt.Printf("WARNING: Transaction %s has been running for %s (%.1f%% of TTL)\n",
+				log.Warn("WARNING: Transaction %s has been running for %s (%.1f%% of TTL)",
 					id, now.Sub(txImpl.creationTime).String(),
 					(float64(now.Sub(txImpl.creationTime))/float64(txImpl.ttl))*100)
 			}
@@ -136,7 +136,7 @@ func (r *RegistryImpl) CleanupStaleTransactions() {
 	for _, id := range criticalIDs {
 		if tx, exists := r.transactions[id]; exists {
 			if txImpl, ok := tx.(*TransactionImpl); ok {
-				fmt.Printf("CRITICAL: Transaction %s has been running for %s (%.1f%% of TTL)\n",
+				log.Error("CRITICAL: Transaction %s has been running for %s (%.1f%% of TTL)",
 					id, now.Sub(txImpl.creationTime).String(),
 					(float64(now.Sub(txImpl.creationTime))/float64(txImpl.ttl))*100)
 			}
@@ -145,7 +145,7 @@ func (r *RegistryImpl) CleanupStaleTransactions() {
 
 	// Log stale transactions
 	if len(staleIDs) > 0 {
-		fmt.Printf("Cleaning up %d stale transactions\n", len(staleIDs))
+		log.Info("Cleaning up %d stale transactions", len(staleIDs))
 	}
 
 	// Clean up stale transactions
@@ -168,7 +168,7 @@ func (r *RegistryImpl) CleanupStaleTransactions() {
 
 			// Remove from main transactions map
 			delete(r.transactions, id)
-			fmt.Printf("Removed stale transaction: %s\n", id)
+			log.Info("Removed stale transaction: %s", id)
 		}
 	}
 }
@@ -264,7 +264,7 @@ func (r *RegistryImpl) Begin(ctx context.Context, engine interface{}, readOnly b
 		}
 		r.connectionTxs[connectionID][txID] = struct{}{}
 
-		fmt.Printf("Created transaction: %s (connection: %s)\n", txID, connectionID)
+		log.Info("Created transaction: %s (connection: %s)", txID, connectionID)
 		return txID, nil
 
 	case <-timeoutCtx.Done():
@@ -321,7 +321,7 @@ func (r *RegistryImpl) CleanupConnection(connectionID string) {
 		return
 	}
 
-	fmt.Printf("Cleaning up %d transactions for disconnected connection %s\n",
+	log.Info("Cleaning up %d transactions for disconnected connection %s",
 		len(txIDs), connectionID)
 
 	// Rollback each transaction

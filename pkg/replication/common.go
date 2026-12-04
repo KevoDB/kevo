@@ -2,6 +2,7 @@ package replication
 
 import (
 	"fmt"
+	"github.com/KevoDB/kevo/pkg/common/log"
 	"time"
 
 	"github.com/KevoDB/kevo/pkg/wal"
@@ -95,7 +96,7 @@ func WALEntryToProto(entry *wal.Entry, fragmentType replication_proto.FragmentTy
 // SerializeWALEntry converts a WAL entry to its binary representation
 func SerializeWALEntry(entry *wal.Entry) ([]byte, error) {
 	// Log the entry being serialized
-	fmt.Printf("Serializing WAL entry: seq=%d, type=%d, key=%v\n",
+	log.Info("Serializing WAL entry: seq=%d, type=%d, key=%v",
 		entry.SequenceNumber, entry.Type, string(entry.Key))
 
 	// Create a buffer with appropriate size
@@ -150,7 +151,7 @@ func SerializeWALEntry(entry *wal.Entry) ([]byte, error) {
 			hexBytes += fmt.Sprintf("%02x ", b)
 		}
 	}
-	fmt.Printf("Serialized %d bytes, first 20: %s\n", len(payload), hexBytes)
+	log.Info("Serialized %d bytes, first 20: %s", len(payload), hexBytes)
 
 	return payload, nil
 }
@@ -161,7 +162,7 @@ func DeserializeWALEntry(payload []byte) (*wal.Entry, error) {
 		return nil, fmt.Errorf("payload too small: %d bytes", len(payload))
 	}
 
-	fmt.Printf("Deserializing WAL entry with %d bytes\n", len(payload))
+	log.Info("Deserializing WAL entry with %d bytes", len(payload))
 
 	// Debugging: show the first 32 bytes in hex for troubleshooting
 	hexBytes := ""
@@ -170,13 +171,13 @@ func DeserializeWALEntry(payload []byte) (*wal.Entry, error) {
 			hexBytes += fmt.Sprintf("%02x ", b)
 		}
 	}
-	fmt.Printf("Payload first 32 bytes: %s\n", hexBytes)
+	log.Info("Payload first 32 bytes: %s", hexBytes)
 
 	offset := 0
 
 	// Read operation type
 	opType := payload[offset]
-	fmt.Printf("Entry operation type: %d\n", opType)
+	log.Info("Entry operation type: %d", opType)
 	offset++
 
 	// Validate operation type
@@ -191,7 +192,7 @@ func DeserializeWALEntry(payload []byte) (*wal.Entry, error) {
 		seqNum |= uint64(payload[offset+i]) << (i * 8)
 	}
 	offset += 8
-	fmt.Printf("Sequence number: %d\n", seqNum)
+	log.Info("Sequence number: %d", seqNum)
 
 	// Read key length (4 bytes)
 	var keyLen uint32
@@ -199,7 +200,7 @@ func DeserializeWALEntry(payload []byte) (*wal.Entry, error) {
 		keyLen |= uint32(payload[offset+i]) << (i * 8)
 	}
 	offset += 4
-	fmt.Printf("Key length: %d bytes\n", keyLen)
+	log.Info("Key length: %d bytes", keyLen)
 
 	// Validate key length
 	if keyLen > 1024*1024 { // Sanity check - keys shouldn't be more than 1MB
@@ -233,9 +234,9 @@ func DeserializeWALEntry(payload []byte) (*wal.Entry, error) {
 	}
 
 	if isPrintable {
-		fmt.Printf("Key as string: %s\n", string(key))
+		log.Info("Key as string: %s", string(key))
 	} else {
-		fmt.Printf("Key contains non-printable characters\n")
+		log.Info("Key contains non-printable characters")
 	}
 
 	// Read value for non-delete operations
@@ -252,7 +253,7 @@ func DeserializeWALEntry(payload []byte) (*wal.Entry, error) {
 			valLen |= uint32(payload[offset+i]) << (i * 8)
 		}
 		offset += 4
-		fmt.Printf("Value length: %d bytes\n", valLen)
+		log.Info("Value length: %d bytes", valLen)
 
 		// Validate value length
 		if valLen > 10*1024*1024 { // Sanity check - values shouldn't be more than 10MB
@@ -272,11 +273,11 @@ func DeserializeWALEntry(payload []byte) (*wal.Entry, error) {
 
 		// Check if we have unprocessed bytes
 		if offset < len(payload) {
-			fmt.Printf("Warning: %d unprocessed bytes in payload\n", len(payload)-offset)
+			log.Warn("Warning: %d unprocessed bytes in payload", len(payload)-offset)
 		}
 	}
 
-	fmt.Printf("Successfully deserialized WAL entry with sequence %d\n", seqNum)
+	log.Info("Successfully deserialized WAL entry with sequence %d", seqNum)
 	return entry, nil
 }
 

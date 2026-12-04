@@ -1,7 +1,7 @@
 package replication
 
 import (
-	"fmt"
+	"github.com/KevoDB/kevo/pkg/common/log"
 )
 
 const (
@@ -35,12 +35,12 @@ func (m *Manager) GetNodeInfo() (string, string, []ReplicationNodeInfo, uint64, 
 
 	// Check if we have a valid configuration
 	if m.config == nil {
-		fmt.Printf("DEBUG[GetNodeInfo]: Replication manager has nil config\n")
+		log.Info("DEBUG[GetNodeInfo]: Replication manager has nil config")
 		// Return safe default values if config is nil
 		return "standalone", "", nil, 0, false
 	}
 
-	fmt.Printf("DEBUG[GetNodeInfo]: Replication mode: %s, Enabled: %v\n",
+	log.Info("DEBUG[GetNodeInfo]: Replication mode: %s, Enabled: %v",
 		m.config.Mode, m.config.Enabled)
 
 	// Set role
