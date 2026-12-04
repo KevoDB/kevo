@@ -3,6 +3,7 @@ package replication
 import (
 	"context"
 	"fmt"
+	"github.com/KevoDB/kevo/pkg/common/log"
 	"io"
 	"math/rand"
 	"sync"
@@ -339,13 +340,13 @@ func (r *Replica) replicationLoop() {
 		select {
 		case <-r.ctx.Done():
 			// Context was cancelled, exit the loop
-			fmt.Printf("Replication loop exiting due to context cancellation\n")
+			log.Info("Replication loop exiting due to context cancellation")
 			return
 		default:
 			// Process based on current state
 			var err error
 			state := r.stateTracker.GetState()
-			fmt.Printf("State machine tick: current state is %s\n", state.String())
+			log.Debug("State machine tick: current state is %s", state.String())
 
 			switch state {
 			case StateConnecting:
@@ -365,7 +366,7 @@ func (r *Replica) replicationLoop() {
 			}
 
 			if err != nil {
-				fmt.Printf("Error in state %s: %v\n", state.String(), err)
+				log.Error("Error in state %s: %v", state.String(), err)
 				r.stateTracker.SetError(err)
 			}
 
@@ -398,7 +399,7 @@ func (r *Replica) handleStreamingState() error {
 	if r.streamClient == nil {
 		// Create a WAL stream request
 		nextSeq := r.batchApplier.GetExpectedNext()
-		fmt.Printf("Creating stream request, starting from sequence: %d\n", nextSeq)
+		log.Debug("Creating stream request, starting from sequence: %d", nextSeq)
 
 		request := &replication_proto.WALStreamRequest{
 			StartSequence:        nextSeq,
@@ -418,26 +419,26 @@ func (r *Replica) handleStreamingState() error {
 		// Get the session ID from the response header metadata
 		md, err := r.streamClient.Header()
 		if err != nil {
-			fmt.Printf("Failed to get header metadata: %v\n", err)
+			log.Error("Failed to get header metadata: %v", err)
 		} else {
 			// Extract session ID
 			sessionIDs := md.Get("session-id")
 			if len(sessionIDs) > 0 {
 				r.sessionID = sessionIDs[0]
-				fmt.Printf("Received session ID from primary: %s\n", r.sessionID)
+				log.Info("Received session ID from primary: %s", r.sessionID)
 			} else {
-				fmt.Printf("No session ID received from primary\n")
+				log.Warn("No session ID received from primary")
 			}
 		}
 
-		fmt.Printf("Stream established, waiting for entries. Starting from sequence: %d\n", nextSeq)
+		log.Debug("Stream established, waiting for entries. Starting from sequence: %d", nextSeq)
 	}
 
 	// Process the stream - we'll use a non-blocking approach with a short timeout
 	// to allow other state machine operations to happen
 	select {
 	case <-r.ctx.Done():
-		fmt.Printf("Context done, exiting streaming state\n")
+		log.Info("Context done, exiting streaming state")
 		return nil
 	default:
 		// Receive next batch with a timeout context to make this non-blocking
@@ -445,7 +446,7 @@ func (r *Replica) handleStreamingState() error {
 		receiveCtx, cancel := context.WithTimeout(r.ctx, 1000*time.Millisecond)
 		defer cancel()
 
-		fmt.Printf("Waiting to receive next batch...\n")
+		log.Debug("Waiting to receive next batch...")
 
 		// Make sure we have a valid stream client
 		if r.streamClient == nil {
@@ -460,27 +461,27 @@ func (r *Replica) handleStreamingState() error {
 		resultCh := make(chan receiveResult, 1)
 
 		go func() {
-			fmt.Printf("Starting Recv() call to wait for entries from primary\n")
+			log.Debug("Starting Recv() call to wait for entries from primary")
 			response, err := r.streamClient.Recv()
 			if err != nil {
-				fmt.Printf("Error in Recv() call: %v\n", err)
+				log.Error("Error in Recv() call: %v", err)
 			} else if response != nil {
 				numEntries := len(response.Entries)
-				fmt.Printf("Successfully received a response with %d entries\n", numEntries)
+				log.Info("Successfully received a response with %d entries", numEntries)
 
 				// IMPORTANT DEBUG: If we received entries but stay in WAITING_FOR_DATA,
 				// this indicates a serious state machine issue
 				if numEntries > 0 {
-					fmt.Printf("CRITICAL: Received %d entries that need processing!\n", numEntries)
+					log.Error("CRITICAL: Received %d entries that need processing!", numEntries)
 					for i, entry := range response.Entries {
 						if i < 3 { // Only log a few entries
-							fmt.Printf("Entry %d: seq=%d, fragment=%s, payload_size=%d\n",
+							log.Debug("Entry %d: seq=%d, fragment=%s, payload_size=%d",
 								i, entry.SequenceNumber, entry.FragmentType, len(entry.Payload))
 						}
 					}
 				}
 			} else {
-				fmt.Printf("Received nil response without error\n")
+				log.Error("Received nil response without error")
 			}
 			resultCh <- receiveResult{response, err}
 		}()
@@ -502,7 +503,7 @@ func (r *Replica) handleStreamingState() error {
 		if err != nil {
 			if err == io.EOF {
 				// Stream ended normally
-				fmt.Printf("Stream ended with EOF\n")
+				log.Info("Stream ended with EOF")
 				return r.stateTracker.SetState(StateWaitingForData)
 			}
 			// Handle GRPC errors
@@ -511,45 +512,45 @@ func (r *Replica) handleStreamingState() error {
 				switch st.Code() {
 				case codes.Unavailable:
 					// Connection issue, reconnect
-					fmt.Printf("Connection unavailable: %s\n", st.Message())
+					log.Error("Connection unavailable: %s", st.Message())
 					return NewReplicationError(ErrorConnection, st.Message())
 				case codes.OutOfRange:
 					// Requested sequence no longer available
-					fmt.Printf("Sequence out of range: %s\n", st.Message())
+					log.Error("Sequence out of range: %s", st.Message())
 					return NewReplicationError(ErrorRetention, st.Message())
 				default:
 					// Other gRPC error
-					fmt.Printf("GRPC error: %s\n", st.Message())
+					log.Error("GRPC error: %s", st.Message())
 					return fmt.Errorf("stream error: %w", err)
 				}
 			}
-			fmt.Printf("Stream receive error: %v\n", err)
+			log.Error("Stream receive error: %v", err)
 			return fmt.Errorf("stream receive error: %w", err)
 		}
 
 		// Check if we received entries
 		entryCount := len(response.Entries)
-		fmt.Printf("STREAM STATE: Received batch with %d entries\n", entryCount)
+		log.Info("STREAM STATE: Received batch with %d entries", entryCount)
 
 		if entryCount == 0 {
 			// No entries received, wait for more
-			fmt.Printf("Received empty batch, waiting for more data\n")
+			log.Warn("Received empty batch, waiting for more data")
 			return r.stateTracker.SetState(StateWaitingForData)
 		}
 
 		// Important fix: We have received entries and need to process them
-		fmt.Printf("IMPORTANT: Processing %d entries DIRECTLY\n", entryCount)
+		log.Info("IMPORTANT: Processing %d entries DIRECTLY", entryCount)
 
 		// Process the entries directly without going through state transitions
-		fmt.Printf("DIRECT PROCESSING: Processing %d entries without state transitions\n", entryCount)
+		log.Debug("DIRECT PROCESSING: Processing %d entries without state transitions", entryCount)
 		receivedBatch := response
 
 		if err := r.processEntriesWithoutStateTransitions(receivedBatch); err != nil {
-			fmt.Printf("Error directly processing entries: %v\n", err)
+			log.Error("Error directly processing entries: %v", err)
 			return err
 		}
 
-		fmt.Printf("Successfully processed entries directly\n")
+		log.Info("Successfully processed entries directly")
 
 		// Return to streaming state to continue receiving
 		return r.stateTracker.SetState(StateStreamingEntries)
@@ -558,37 +559,37 @@ func (r *Replica) handleStreamingState() error {
 
 // handleApplyingState handles the APPLYING_ENTRIES state
 func (r *Replica) handleApplyingState() error {
-	fmt.Printf("In APPLYING_ENTRIES state - processing received entries\n")
+	log.Debug("In APPLYING_ENTRIES state - processing received entries")
 
 	// In practice, this state is directly handled in processEntries called from handleStreamingState
 	// But we need to handle the case where we might end up in this state without active processing
 
 	// Check if we have a valid stream client
 	if r.streamClient == nil {
-		fmt.Printf("Stream client is nil in APPLYING_ENTRIES state, transitioning to CONNECTING\n")
+		log.Debug("Stream client is nil in APPLYING_ENTRIES state, transitioning to CONNECTING")
 		return r.stateTracker.SetState(StateConnecting)
 	}
 
 	// If we're in this state without active processing, transition to STREAMING_ENTRIES
 	// to try to receive more entries
-	fmt.Printf("No active processing in APPLYING_ENTRIES state, transitioning back to STREAMING_ENTRIES\n")
+	log.Debug("No active processing in APPLYING_ENTRIES state, transitioning back to STREAMING_ENTRIES")
 	return r.stateTracker.SetState(StateStreamingEntries)
 }
 
 // handleFsyncState handles the FSYNC_PENDING state
 func (r *Replica) handleFsyncState() error {
-	fmt.Printf("Performing fsync for WAL entries\n")
+	log.Debug("Performing fsync for WAL entries")
 
 	// Perform fsync to persist applied entries
 	if err := r.applier.Sync(); err != nil {
-		fmt.Printf("Failed to sync WAL entries: %v\n", err)
+		log.Error("Failed to sync WAL entries: %v", err)
 		return fmt.Errorf("failed to sync WAL entries: %w", err)
 	}
 
-	fmt.Printf("Sync completed successfully\n")
+	log.Info("Sync completed successfully")
 
 	// Move to acknowledging state
-	fmt.Printf("Moving to ACKNOWLEDGING state\n")
+	log.Debug("Moving to ACKNOWLEDGING state")
 	return r.stateTracker.SetState(StateAcknowledging)
 }
 
@@ -596,11 +597,11 @@ func (r *Replica) handleFsyncState() error {
 func (r *Replica) handleAcknowledgingState() error {
 	// Get the last applied sequence
 	maxApplied := r.batchApplier.GetMaxApplied()
-	fmt.Printf("Acknowledging entries up to sequence: %d\n", maxApplied)
+	log.Info("Acknowledging entries up to sequence: %d", maxApplied)
 
 	// Check if the client is nil - can happen if connection was broken
 	if r.client == nil {
-		fmt.Printf("ERROR: Client is nil in ACKNOWLEDGING state, reconnecting\n")
+		log.Error("ERROR: Client is nil in ACKNOWLEDGING state, reconnecting")
 		return r.stateTracker.SetState(StateConnecting)
 	}
 
@@ -619,9 +620,9 @@ func (r *Replica) handleAcknowledgingState() error {
 	if r.sessionID != "" {
 		md := metadata.Pairs("session-id", r.sessionID)
 		ctx = metadata.NewOutgoingContext(r.ctx, md)
-		fmt.Printf("Adding session ID %s to acknowledgment metadata\n", r.sessionID)
+		log.Info("Adding session ID %s to acknowledgment metadata", r.sessionID)
 	} else {
-		fmt.Printf("WARNING: No session ID available for acknowledgment - this will likely fail\n")
+		log.Warn("WARNING: No session ID available for acknowledgment - this will likely fail")
 		// Try to extract session ID from stream header if available and streamClient exists
 		if r.streamClient != nil {
 			md, err := r.streamClient.Header()
@@ -629,7 +630,7 @@ func (r *Replica) handleAcknowledgingState() error {
 				sessionIDs := md.Get("session-id")
 				if len(sessionIDs) > 0 {
 					r.sessionID = sessionIDs[0]
-					fmt.Printf("Retrieved session ID from stream header: %s\n", r.sessionID)
+					log.Info("Retrieved session ID from stream header: %s", r.sessionID)
 					md = metadata.Pairs("session-id", r.sessionID)
 					ctx = metadata.NewOutgoingContext(r.ctx, md)
 				}
@@ -638,27 +639,27 @@ func (r *Replica) handleAcknowledgingState() error {
 	}
 
 	// Log the actual request we're sending
-	fmt.Printf("Sending acknowledgment request: {AcknowledgedUpTo: %d}\n", ack.AcknowledgedUpTo)
+	log.Info("Sending acknowledgment request: {AcknowledgedUpTo: %d}", ack.AcknowledgedUpTo)
 
 	// Send the acknowledgment with session ID in context
-	fmt.Printf("Calling Acknowledge RPC method on primary...\n")
+	log.Info("Calling Acknowledge RPC method on primary...")
 	resp, err := r.client.Acknowledge(ctx, ack)
 	if err != nil {
-		fmt.Printf("ERROR: Failed to send acknowledgment: %v\n", err)
+		log.Error("ERROR: Failed to send acknowledgment: %v", err)
 
 		// Try to determine if it's a connection issue or session issue
 		st, ok := status.FromError(err)
 		if ok {
 			switch st.Code() {
 			case codes.Unavailable:
-				fmt.Printf("Connection unavailable (code: %s): %s\n", st.Code(), st.Message())
+				log.Error("Connection unavailable (code: %s): %s", st.Code(), st.Message())
 				return r.stateTracker.SetState(StateConnecting)
 			case codes.NotFound, codes.Unauthenticated, codes.PermissionDenied:
-				fmt.Printf("Session issue (code: %s): %s\n", st.Code(), st.Message())
+				log.Info("Session issue (code: %s): %s", st.Code(), st.Message())
 				// Try reconnecting to get a new session
 				return r.stateTracker.SetState(StateConnecting)
 			default:
-				fmt.Printf("RPC error (code: %s): %s\n", st.Code(), st.Message())
+				log.Error("RPC error (code: %s): %s", st.Code(), st.Message())
 			}
 		}
 
@@ -668,29 +669,29 @@ func (r *Replica) handleAcknowledgingState() error {
 
 	// Log the acknowledgment response
 	if resp.Success {
-		fmt.Printf("SUCCESS: Acknowledgment accepted by primary up to sequence %d\n", maxApplied)
+		log.Info("SUCCESS: Acknowledgment accepted by primary up to sequence %d", maxApplied)
 	} else {
-		fmt.Printf("ERROR: Acknowledgment rejected by primary: %s\n", resp.Message)
+		log.Error("ERROR: Acknowledgment rejected by primary: %s", resp.Message)
 
 		// Try to recover from session errors by reconnecting
 		if resp.Message == "Unknown session" {
-			fmt.Printf("Session issue detected, reconnecting...\n")
+			log.Info("Session issue detected, reconnecting...")
 			return r.stateTracker.SetState(StateConnecting)
 		}
 	}
 
 	// Update the last acknowledged sequence only after successful acknowledgment
 	r.batchApplier.AcknowledgeUpTo(maxApplied)
-	fmt.Printf("Local state updated, acknowledged up to sequence %d\n", maxApplied)
+	log.Info("Local state updated, acknowledged up to sequence %d", maxApplied)
 
 	// Return to streaming state
-	fmt.Printf("Moving back to STREAMING_ENTRIES state\n")
+	log.Info("Moving back to STREAMING_ENTRIES state")
 
 	// Reset the streamClient to ensure the next fetch starts from our last acknowledged position
 	// This is important to fix the issue where the same entries were being fetched repeatedly
 	r.mu.Lock()
 	r.streamClient = nil
-	fmt.Printf("Reset stream client after acknowledgment. Next expected sequence will be %d\n",
+	log.Info("Reset stream client after acknowledgment. Next expected sequence will be %d",
 		r.batchApplier.GetExpectedNext())
 	r.mu.Unlock()
 
@@ -714,7 +715,7 @@ func (r *Replica) handleWaitingForDataState() error {
 		var err error
 
 		go func() {
-			fmt.Printf("Quick check for available entries from primary\n")
+			log.Info("Quick check for available entries from primary")
 			response, err = r.streamClient.Recv()
 			close(done)
 		}()
@@ -723,28 +724,28 @@ func (r *Replica) handleWaitingForDataState() error {
 		select {
 		case <-receiveCtx.Done():
 			// No data immediately available, continue waiting
-			fmt.Printf("No data immediately available in WAITING_FOR_DATA state\n")
+			log.Debug("No data immediately available in WAITING_FOR_DATA state")
 		case <-done:
 			// We got some data!
 			if err != nil {
-				fmt.Printf("Error checking for entries in WAITING_FOR_DATA: %v\n", err)
+				log.Error("Error checking for entries in WAITING_FOR_DATA: %v", err)
 			} else if response != nil && len(response.Entries) > 0 {
-				fmt.Printf("Found %d entries in WAITING_FOR_DATA state - processing immediately\n",
+				log.Debug("Found %d entries in WAITING_FOR_DATA state - processing immediately",
 					len(response.Entries))
 
 				// Process these entries immediately
-				fmt.Printf("Moving to APPLYING_ENTRIES state from WAITING_FOR_DATA\n")
+				log.Debug("Moving to APPLYING_ENTRIES state from WAITING_FOR_DATA")
 				if err := r.stateTracker.SetState(StateApplyingEntries); err != nil {
 					return err
 				}
 
 				// Process the entries
-				fmt.Printf("Processing received entries from WAITING_FOR_DATA\n")
+				log.Debug("Processing received entries from WAITING_FOR_DATA")
 				if err := r.processEntries(response); err != nil {
-					fmt.Printf("Error processing entries: %v\n", err)
+					log.Error("Error processing entries: %v", err)
 					return err
 				}
-				fmt.Printf("Entries processed successfully from WAITING_FOR_DATA\n")
+				log.Debug("Entries processed successfully from WAITING_FOR_DATA")
 
 				// Return to streaming state
 				return r.stateTracker.SetState(StateStreamingEntries)
@@ -763,7 +764,7 @@ func (r *Replica) handleWaitingForDataState() error {
 		// Try to transition back to STREAMING_ENTRIES occasionally
 		// This helps recover if we're stuck in WAITING_FOR_DATA
 		if rand.Intn(5) == 0 { // 20% chance to try streaming state again
-			fmt.Printf("Periodic transition back to STREAMING_ENTRIES from WAITING_FOR_DATA\n")
+			log.Debug("Periodic transition back to STREAMING_ENTRIES from WAITING_FOR_DATA")
 			return r.stateTracker.SetState(StateStreamingEntries)
 		}
 		return nil
@@ -813,7 +814,7 @@ func (c *DefaultPrimaryConnector) Connect(r *Replica) error {
 		return nil
 	}
 
-	fmt.Printf("Connecting to primary at %s\n", r.config.Connection.PrimaryAddress)
+	log.Info("Connecting to primary at %s", r.config.Connection.PrimaryAddress)
 
 	// Set up connection options
 	opts := []grpc.DialOption{
@@ -838,14 +839,14 @@ func (c *DefaultPrimaryConnector) Connect(r *Replica) error {
 	}
 
 	// Connect to the server
-	fmt.Printf("Dialing primary server at %s with timeout %v\n",
+	log.Info("Dialing primary server at %s with timeout %v",
 		r.config.Connection.PrimaryAddress, r.config.Connection.DialTimeout)
 	conn, err := grpc.Dial(r.config.Connection.PrimaryAddress, opts...)
 	if err != nil {
 		return fmt.Errorf("failed to connect to primary at %s: %w",
 			r.config.Connection.PrimaryAddress, err)
 	}
-	fmt.Printf("Successfully connected to primary server\n")
+	log.Info("Successfully connected to primary server")
 
 	// Create client
 	client := replication_proto.NewWALReplicationServiceClient(conn)
@@ -854,7 +855,7 @@ func (c *DefaultPrimaryConnector) Connect(r *Replica) error {
 	r.conn = conn
 	r.client = client
 
-	fmt.Printf("Connection established and client created\n")
+	log.Info("Connection established and client created")
 
 	return nil
 }
@@ -868,7 +869,7 @@ func (r *Replica) connectToPrimary() error {
 // This function is called from handleStreamingState and skips the state transitions at the end
 func (r *Replica) processEntriesWithoutStateTransitions(response *replication_proto.WALStreamResponse) error {
 	entryCount := len(response.Entries)
-	fmt.Printf("Processing %d entries (no state transitions)\n", entryCount)
+	log.Info("Processing %d entries (no state transitions)", entryCount)
 
 	// Track statistics
 	if r.stats != nil {
@@ -886,7 +887,7 @@ func (r *Replica) processEntriesWithoutStateTransitions(response *replication_pr
 	// Check if entries are compressed
 	entries := response.Entries
 	if response.Compressed && len(entries) > 0 {
-		fmt.Printf("Decompressing entries with codec: %v\n", response.Codec)
+		log.Info("Decompressing entries with codec: %v", response.Codec)
 		// Decompress payload for each entry
 		for i, entry := range entries {
 			if len(entry.Payload) > 0 {
@@ -900,12 +901,12 @@ func (r *Replica) processEntriesWithoutStateTransitions(response *replication_pr
 		}
 	}
 
-	fmt.Printf("Starting to apply entries, expected next: %d\n", r.batchApplier.GetExpectedNext())
+	log.Info("Starting to apply entries, expected next: %d", r.batchApplier.GetExpectedNext())
 
 	// Log details of first few entries for debugging
 	for i, entry := range entries {
 		if i < 3 { // Only log a few
-			fmt.Printf("Entry to apply %d: seq=%d, fragment=%v, payload=%d bytes\n",
+			log.Info("Entry to apply %d: seq=%d, fragment=%v, payload=%d bytes",
 				i, entry.SequenceNumber, entry.FragmentType, len(entry.Payload))
 
 			// Add more detailed debug info for the first few entries
@@ -916,7 +917,7 @@ func (r *Replica) processEntriesWithoutStateTransitions(response *replication_pr
 						hexBytes += fmt.Sprintf("%02x ", b)
 					}
 				}
-				fmt.Printf("  Payload first 16 bytes: %s\n", hexBytes)
+				log.Info("  Payload first 16 bytes: %s", hexBytes)
 			}
 		}
 	}
@@ -926,14 +927,14 @@ func (r *Replica) processEntriesWithoutStateTransitions(response *replication_pr
 	if err != nil {
 		if hasGap {
 			// Handle gap by requesting retransmission
-			fmt.Printf("Sequence gap detected, requesting retransmission\n")
+			log.Info("Sequence gap detected, requesting retransmission")
 			return r.handleSequenceGap(entries[0].SequenceNumber)
 		}
-		fmt.Printf("Failed to apply entries: %v\n", err)
+		log.Error("Failed to apply entries: %v", err)
 		return fmt.Errorf("failed to apply entries: %w", err)
 	}
 
-	fmt.Printf("Successfully applied entries up to sequence %d\n", maxSeq)
+	log.Info("Successfully applied entries up to sequence %d", maxSeq)
 
 	// Update last applied sequence
 	r.mu.Lock()
@@ -953,12 +954,12 @@ func (r *Replica) processEntriesWithoutStateTransitions(response *replication_pr
 	}
 
 	// Perform fsync directly without transitioning state
-	fmt.Printf("Performing direct fsync to ensure entries are persisted\n")
+	log.Info("Performing direct fsync to ensure entries are persisted")
 	if err := r.applier.Sync(); err != nil {
-		fmt.Printf("Failed to sync WAL entries: %v\n", err)
+		log.Error("Failed to sync WAL entries: %v", err)
 		return fmt.Errorf("failed to sync WAL entries: %w", err)
 	}
-	fmt.Printf("Successfully synced WAL entries to disk\n")
+	log.Info("Successfully synced WAL entries to disk")
 
 	return nil
 }
@@ -966,7 +967,7 @@ func (r *Replica) processEntriesWithoutStateTransitions(response *replication_pr
 // processEntries processes a batch of WAL entries
 func (r *Replica) processEntries(response *replication_proto.WALStreamResponse) error {
 	entryCount := len(response.Entries)
-	fmt.Printf("Processing %d entries\n", entryCount)
+	log.Info("Processing %d entries", entryCount)
 
 	// Track statistics
 	if r.stats != nil {
@@ -984,7 +985,7 @@ func (r *Replica) processEntries(response *replication_proto.WALStreamResponse) 
 	// Check if entries are compressed
 	entries := response.Entries
 	if response.Compressed && len(entries) > 0 {
-		fmt.Printf("Decompressing entries with codec: %v\n", response.Codec)
+		log.Info("Decompressing entries with codec: %v", response.Codec)
 		// Decompress payload for each entry
 		for i, entry := range entries {
 			if len(entry.Payload) > 0 {
@@ -998,12 +999,12 @@ func (r *Replica) processEntries(response *replication_proto.WALStreamResponse) 
 		}
 	}
 
-	fmt.Printf("Starting to apply entries, expected next: %d\n", r.batchApplier.GetExpectedNext())
+	log.Info("Starting to apply entries, expected next: %d", r.batchApplier.GetExpectedNext())
 
 	// Log details of first few entries for debugging
 	for i, entry := range entries {
 		if i < 3 { // Only log a few
-			fmt.Printf("Entry to apply %d: seq=%d, fragment=%v, payload=%d bytes\n",
+			log.Info("Entry to apply %d: seq=%d, fragment=%v, payload=%d bytes",
 				i, entry.SequenceNumber, entry.FragmentType, len(entry.Payload))
 
 			// Add more detailed debug info for the first few entries
@@ -1014,7 +1015,7 @@ func (r *Replica) processEntries(response *replication_proto.WALStreamResponse) 
 						hexBytes += fmt.Sprintf("%02x ", b)
 					}
 				}
-				fmt.Printf("  Payload first 16 bytes: %s\n", hexBytes)
+				log.Info("  Payload first 16 bytes: %s", hexBytes)
 			}
 		}
 	}
@@ -1024,14 +1025,14 @@ func (r *Replica) processEntries(response *replication_proto.WALStreamResponse) 
 	if err != nil {
 		if hasGap {
 			// Handle gap by requesting retransmission
-			fmt.Printf("Sequence gap detected, requesting retransmission\n")
+			log.Info("Sequence gap detected, requesting retransmission")
 			return r.handleSequenceGap(entries[0].SequenceNumber)
 		}
-		fmt.Printf("Failed to apply entries: %v\n", err)
+		log.Error("Failed to apply entries: %v", err)
 		return fmt.Errorf("failed to apply entries: %w", err)
 	}
 
-	fmt.Printf("Successfully applied entries up to sequence %d\n", maxSeq)
+	log.Info("Successfully applied entries up to sequence %d", maxSeq)
 
 	// Update last applied sequence
 	r.mu.Lock()
@@ -1051,30 +1052,30 @@ func (r *Replica) processEntries(response *replication_proto.WALStreamResponse) 
 	}
 
 	// Move to fsync state
-	fmt.Printf("Moving to FSYNC_PENDING state\n")
+	log.Debug("Moving to FSYNC_PENDING state")
 	if err := r.stateTracker.SetState(StateFsyncPending); err != nil {
 		return err
 	}
 
 	// Immediately process the fsync state to keep the state machine moving
 	// This avoids getting stuck in FSYNC_PENDING state
-	fmt.Printf("Directly calling FSYNC handler\n")
+	log.Info("Directly calling FSYNC handler")
 	return r.handleFsyncState()
 }
 
 // applyEntry applies a single WAL entry using the configured applier
 func (r *Replica) applyEntry(entry *wal.Entry) error {
-	fmt.Printf("Applying WAL entry: seq=%d, type=%d, key=%s\n",
+	log.Info("Applying WAL entry: seq=%d, type=%d, key=%s",
 		entry.SequenceNumber, entry.Type, string(entry.Key))
 
 	// Apply the entry using the configured applier
 	err := r.applier.Apply(entry)
 	if err != nil {
-		fmt.Printf("Error applying entry: %v\n", err)
+		log.Error("Error applying entry: %v", err)
 		return fmt.Errorf("failed to apply entry: %w", err)
 	}
 
-	fmt.Printf("Successfully applied entry seq=%d\n", entry.SequenceNumber)
+	log.Info("Successfully applied entry seq=%d", entry.SequenceNumber)
 	return nil
 }
 
@@ -1090,9 +1091,9 @@ func (r *Replica) handleSequenceGap(receivedSeq uint64) error {
 	if r.sessionID != "" {
 		md := metadata.Pairs("session-id", r.sessionID)
 		ctx = metadata.NewOutgoingContext(r.ctx, md)
-		fmt.Printf("Adding session ID %s to NACK metadata\n", r.sessionID)
+		log.Info("Adding session ID %s to NACK metadata", r.sessionID)
 	} else {
-		fmt.Printf("Warning: No session ID available for NACK\n")
+		log.Warn("Warning: No session ID available for NACK")
 	}
 
 	// Send the NACK with session ID in context

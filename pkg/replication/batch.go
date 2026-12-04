@@ -2,6 +2,7 @@ package replication
 
 import (
 	"fmt"
+	"github.com/KevoDB/kevo/pkg/common/log"
 	"sync"
 
 	"github.com/KevoDB/kevo/pkg/wal"
@@ -177,7 +178,7 @@ func (a *WALBatchApplier) ApplyEntries(entries []*replication_proto.WALEntry, ap
 	hasGap := false
 	firstSeq := entries[0].SequenceNumber
 
-	fmt.Printf("Batch applier: checking for sequence gap. Expected: %d, Got: %d\n",
+	log.Info("Batch applier: checking for sequence gap. Expected: %d, Got: %d",
 		a.expectedNextSeq, firstSeq)
 
 	if firstSeq != a.expectedNextSeq {
@@ -201,7 +202,7 @@ func (a *WALBatchApplier) ApplyEntries(entries []*replication_proto.WALEntry, ap
 		// Deserialize and apply the entry
 		entry, err := DeserializeWALEntry(protoEntry.Payload)
 		if err != nil {
-			fmt.Printf("Failed to deserialize entry %d: %v\n",
+			log.Error("Failed to deserialize entry %d: %v",
 				protoEntry.SequenceNumber, err)
 			return a.maxAppliedSeq, false, fmt.Errorf("failed to deserialize entry %d: %w",
 				protoEntry.SequenceNumber, err)
@@ -209,13 +210,13 @@ func (a *WALBatchApplier) ApplyEntries(entries []*replication_proto.WALEntry, ap
 
 		// Log the entry being applied for debugging
 		if i < 3 || i == len(entries)-1 { // Log first few and last entry
-			fmt.Printf("Applying entry seq=%d, type=%d, key=%s\n",
+			log.Info("Applying entry seq=%d, type=%d, key=%s",
 				entry.SequenceNumber, entry.Type, string(entry.Key))
 		}
 
 		// Apply the entry
 		if err := applyFn(entry); err != nil {
-			fmt.Printf("Failed to apply entry %d: %v\n",
+			log.Error("Failed to apply entry %d: %v",
 				protoEntry.SequenceNumber, err)
 			return a.maxAppliedSeq, false, fmt.Errorf("failed to apply entry %d: %w",
 				protoEntry.SequenceNumber, err)
@@ -228,7 +229,7 @@ func (a *WALBatchApplier) ApplyEntries(entries []*replication_proto.WALEntry, ap
 	a.maxAppliedSeq = lastAppliedSeq
 	a.expectedNextSeq = lastAppliedSeq + 1
 
-	fmt.Printf("Batch successfully applied. Last sequence: %d, Next expected: %d\n",
+	log.Info("Batch successfully applied. Last sequence: %d, Next expected: %d",
 		a.maxAppliedSeq, a.expectedNextSeq)
 
 	return a.maxAppliedSeq, false, nil
@@ -241,9 +242,9 @@ func (a *WALBatchApplier) AcknowledgeUpTo(seq uint64) {
 
 	if seq > a.lastAckSeq {
 		a.lastAckSeq = seq
-		fmt.Printf("Updated last acknowledged sequence to %d\n", seq)
+		log.Info("Updated last acknowledged sequence to %d", seq)
 	} else {
-		fmt.Printf("Not updating acknowledged sequence: current=%d, received=%d\n",
+		log.Info("Not updating acknowledged sequence: current=%d, received=%d",
 			a.lastAckSeq, seq)
 	}
 }

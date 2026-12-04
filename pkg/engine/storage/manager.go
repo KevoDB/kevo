@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/KevoDB/kevo/pkg/common/log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -573,7 +574,7 @@ func (m *Manager) rotateWAL() error {
 			// Just log the error but don't fail the rotation
 			// since we've already switched to the new WAL
 			m.stats.TrackError("wal_close_error")
-			fmt.Printf("Warning: error closing old WAL: %v\n", err)
+			log.Error("Warning: error closing old WAL: %v", err)
 		}
 	}
 

@@ -118,7 +118,7 @@ func NewWAL(cfg *config.Config, dir string) (*WAL, error) {
 	}
 
 	// Ensure the WAL directory exists with proper permissions
-	fmt.Printf("Creating WAL directory: %s\n", dir)
+	log.Info("Creating WAL directory: %s", dir)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create WAL directory: %w", err)
 	}
@@ -177,7 +177,7 @@ func ReuseWAL(cfg *config.Config, dir string, nextSeq uint64) (*WAL, error) {
 	if err != nil {
 		// Don't log in tests
 		if !DisableRecoveryLogs {
-			fmt.Printf("Cannot open latest WAL for append: %v\n", err)
+			log.Error("Cannot open latest WAL for append: %v", err)
 		}
 		return nil, nil
 	}
@@ -198,13 +198,13 @@ func ReuseWAL(cfg *config.Config, dir string, nextSeq uint64) (*WAL, error) {
 	if stat.Size() >= maxWALSize {
 		file.Close()
 		if !DisableRecoveryLogs {
-			fmt.Printf("Latest WAL file is too large to reuse (%d bytes)\n", stat.Size())
+			log.Warn("Latest WAL file is too large to reuse (%d bytes)", stat.Size())
 		}
 		return nil, nil
 	}
 
 	if !DisableRecoveryLogs {
-		fmt.Printf("Reusing existing WAL file: %s with next sequence %d\n",
+		log.Info("Reusing existing WAL file: %s with next sequence %d",
 			latestWAL, nextSeq)
 	}
 
